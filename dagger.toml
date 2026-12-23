@@ -1,0 +1,5 @@
+# The ubuntu-dev module holds this repository's checks: run them with
+# `dagger check`.
+[modules.ubuntu-dev]
+source = ".dagger/modules/ubuntu-dev"
+main = true

@@ -1,0 +1,71 @@
+"""
+Checks of the ubuntu module. They need an amd64 engine.
+"""
+type UbuntuDev {
+  """
+  A compiler toolchain, git, curl and Python on Ubuntu 24.04, whose packages are
+  compressed with zstd, and apt-get inside the container.
+  """
+  noble: Void @check {
+    let output = ubuntu(packages: ["build-essential", "git", "curl", "ca-certificates", "python3"], enableApt: true).container
+      .withWorkdir("/work")
+      .withExec(["bash", "-exc", """
+        test -z "$(dpkg --audit)"
+        echo 'int main(void) { return 0; }' > a.c
+        gcc a.c -o a && ./a
+        printf '#include <iostream>\nint main() { std::cout << "cxx"; }\n' > b.cpp
+        g++ b.cpp -o b && test "$(./b)" = cxx
+        git init -q repo
+        git -C repo -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m x
+        test "$(curl -sS -o /dev/null -w '%{http_code}' https://archive.ubuntu.com/ubuntu/dists/noble/InRelease)" = 200
+        python3 -c 'import json, sqlite3, ssl'
+        test "$(echo a b | awk '{ print $2 }')" = b
+        test -z "$(dpkg -V | grep -v '^??5?????? c ')"
+        apt-mark showmanual | grep -qx git
+        apt-mark showauto | grep -qx git-man
+        apt-get update -qq
+        apt-get install -y -qq jq > /dev/null
+        jq --version
+        echo smoke ok
+      """])
+      .stdout
+    assert { output.contains("smoke ok") }
+    null
+  }
+
+  """
+  Ubuntu 22.04 and 26.04 resolve, and arm64 comes from ports.ubuntu.com.
+  """
+  releases: Void @check {
+    assert { ubuntu(release: "22.04", packages: ["jq"]).resolve.any { pin => pin.hasPrefix("jq=") } }
+    assert { ubuntu(release: "26.04", packages: ["jq"]).resolve.any { pin => pin.hasPrefix("jq=") } }
+    assert { ubuntu(arch: "arm64", packages: ["jq"]).resolve.any { pin => pin.hasPrefix("jq=") } }
+    null
+  }
+
+  """
+  The contents, types, modes, owners and times of a build, to compare two
+  builds with each other.
+  """
+  manifest(release: String! = "noble", packages: [String!]! = [], ofDirectory: Boolean! = false): File! {
+    let system = ubuntu(release: release, packages: packages)
+    # The result is mounted, so this exec's own mounts do not touch it.
+    let tree = if (ofDirectory) { system.directory } else { system.container.rootfs }
+    container
+      .from("docker.io/library/debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979")
+      .withMountedDirectory("/m", tree)
+      .withExec(["bash", "-ec", """
+        # The excluded paths are the mounts of this exec.
+        list() {
+          find /m -xdev \( -path /m/proc -o -path /m/sys -o -path /m/dev -o -path /m/.init -o -path /m/.init-session \
+            -o -path /m/etc/hosts -o -path /m/etc/resolv.conf \) -prune -o "$@"
+        }
+        {
+          list -printf 'meta %y %m %U:%G %T@ %p -> %l\n'
+          list -type f -print0 | xargs -0 sha256sum | sed 's/^/sha /'
+        } | LC_ALL=C sort > /dev/shm/manifest
+        cp /dev/shm/manifest /manifest.txt
+      """])
+      .file("/manifest.txt")
+  }
+}

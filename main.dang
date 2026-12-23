@@ -1,0 +1,116 @@
+"""
+Ubuntu root filesystems, built by github.com/dagger/apt with one cached step for
+each package.
+"""
+type Ubuntu {
+  let system: Apt!
+
+  new(
+    """
+    Ubuntu release: noble (24.04), jammy (22.04), resolute (26.04), or another
+    suite name.
+    """
+    release: String! = "noble",
+    """
+    Archive components to install from.
+    """
+    components: [String!]! = ["main", "universe"],
+    """
+    Debian architecture, such as amd64 or arm64. GOARCH names work too.
+    Default: the engine's architecture.
+    """
+    arch: String = null,
+    """
+    Packages to install: names, or name=version pins such as resolve returns.
+    """
+    packages: [String!]! = [],
+    """
+    More repositories, each a one-line "deb [options] URI suite component..."
+    entry or a deb822 paragraph. One without Signed-By is verified with
+    extraKeys. Credentials in their URLs appear in traces, and with enableApt are
+    written into the container.
+    """
+    extraRepositories: [String!]! = [],
+    """
+    Signing keys of the extraRepositories, ASCII-armored or binary. A Signed-By
+    path such as /etc/apt/keyrings/docker.asc stands for the key whose file name
+    is the same without the extension (docker.asc, docker.gpg).
+    """
+    extraKeys: [File!]! = [],
+    """
+    Include apt and its configuration, so that apt-get works in the container.
+    apt-get needs ca-certificates in packages to use https:// repositories.
+    """
+    enableApt: Boolean! = false,
+  ) {
+    let suite = case (release) {
+      "22.04" => "jammy"
+      "24.04" => "noble"
+      "26.04" => "resolute"
+      else => release
+    }
+    let target = arch ?? platformArch(defaultPlatform)
+    self.system = apt(
+      arch: target,
+      sources: ubuntuSources("https", suite, components, target),
+      containerSources: ubuntuSources("http", suite, components, target),
+      packages: packages,
+      extraRepositories: extraRepositories,
+      extraKeys: extraKeys,
+      enableApt: enableApt,
+    )
+    self
+  }
+
+  """
+  A container with the Ubuntu Base system and the requested packages.
+  """
+  container(
+    """
+    Containers whose root filesystems are copied over the result, in order.
+    """
+    overlays: [Container!]! = [],
+  ): Container! @cache(policy: FunctionCachePolicy.PerSession) {
+    overlays.reduce(system.container) { ctr, overlay => ctr.withDirectory("/", overlay.rootfs) }
+  }
+
+  """
+  The files of the requested packages and their dependencies, without a Base
+  system, for sysroots and copying files out.
+  """
+  directory: Directory! @cache(policy: FunctionCachePolicy.PerSession) {
+    system.directory
+  }
+
+  """
+  Every package container would install, as name=version pins.
+  """
+  resolve: [String!]! @cache(policy: FunctionCachePolicy.PerSession) {
+    system.resolve
+  }
+}
+
+let platformArch(platform: String!): String! {
+  platform.split("/")[1]!
+}
+
+"""
+The sources of a release. amd64 and i386 are on the main archive and every other
+architecture is on ports.ubuntu.com. The module itself fetches over https, and
+the container keeps http, as the official images do.
+"""
+let ubuntuSources(scheme: String!, suite: String!, components: [String!]!, arch: String!): String! {
+  let paragraph(url: String!, suites: String!): String! {
+    "Types: deb\n" +
+      "URIs: " + scheme + "://" + url + "\n" +
+      "Suites: " + suites + "\n" +
+      "Components: " + components.join(" ") + "\n" +
+      "Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n"
+  }
+  let main = suite + " " + suite + "-updates"
+  if (["amd64", "i386", "386"].contains(arch)) {
+    paragraph("archive.ubuntu.com/ubuntu", main) + "\n" + paragraph("security.ubuntu.com/ubuntu", suite + "-security")
+  } else {
+    paragraph("ports.ubuntu.com/ubuntu-ports", main + " " + suite + "-security")
+  }
+}
