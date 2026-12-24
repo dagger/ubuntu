@@ -6,4 +6,4 @@ engineVersion = "v1.0.0-0"
 
 [[dependencies]]
   name = "apt"
-  source = "github.com/dagger/apt@6982f7c39723fb67ada774204bbbab7801ac2547"
+  source = "github.com/dagger/apt@16fe4c6eb7f07778c5e10d783127c7819227a523"
